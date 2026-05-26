@@ -1,0 +1,24 @@
+{
+  "name": "kafka-sim",
+  "version": "0.1.0",
+  "description": "In-process Kafka simulator with consumer groups, rebalancing, offsets, and chaos injection",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "kafka-sim": "dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/cli/index.ts",
+    "demo": "tsx src/cli/index.ts demo",
+    "repl": "tsx src/cli/index.ts repl"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.29",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
