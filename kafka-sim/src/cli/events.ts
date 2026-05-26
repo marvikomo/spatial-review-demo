@@ -4,11 +4,25 @@ import { c, ts } from './format'
 export function formatEvent(e: BrokerEvent): string {
   switch (e.kind) {
     case 'topic.created':
-      return `${ts()} ${c.cyan('topic.created')}    ${e.topic} (partitions=${e.partitions})`
-    case 'message.appended':
+      return `${ts()} ${c.cyan('topic.created')}    ${e.topic} (partitions=${e.partitions}${
+        e.compact ? ', compact' : ''
+      })`
+    case 'message.appended': {
+      const val =
+        e.message.value === null ? c.yellow('<tombstone>') : truncate(e.message.value, 60)
       return `${ts()} ${c.green('append')}           ${e.topic}/${e.partition}@${e.message.offset} ${
         e.message.key !== null ? `key=${c.bold(e.message.key)} ` : ''
-      }value=${truncate(e.message.value, 60)}`
+      }value=${val}`
+    }
+    case 'topic.compacted': {
+      const detail = e.perPartition
+        .filter((p) => p.removed > 0 || p.tombstonesPruned > 0)
+        .map((p) => `P${p.partition}:-${p.removed}${p.tombstonesPruned > 0 ? `(${p.tombstonesPruned}T)` : ''}`)
+        .join(' ')
+      return `${ts()} ${c.magenta('compaction')}       ${e.topic} removed=${e.removed} tombstones=${e.tombstonesPruned}${
+        detail ? '  ' + c.dim(detail) : ''
+      }`
+    }
     case 'produce.failed':
       return `${ts()} ${c.red('produce.failed')}   ${e.topic} (${e.reason})`
     case 'group.member.joined':

@@ -7,6 +7,8 @@ export type {
   ProducerRecord,
   RecordMetadata,
   TopicPartition,
+  TopicConfig,
+  CompactionResult,
   BrokerOptions,
   ChaosOptions,
   AutoOffsetReset,

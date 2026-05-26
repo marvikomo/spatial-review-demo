@@ -6,15 +6,19 @@ import { Topic } from './topic'
 import type {
   BrokerOptions,
   ChaosOptions,
+  CompactionResult,
   Message,
   ProducerRecord,
   RecordMetadata,
+  TopicConfig,
   TopicPartition,
 } from './types'
 
 export class Broker {
   private topics = new Map<string, Topic>()
   private groups = new Map<string, ConsumerGroup>()
+  private compactionTimers = new Map<string, NodeJS.Timeout>()
+  private closed = false
   readonly events = new BrokerEventBus()
   readonly chaos: Chaos
 
@@ -24,12 +28,71 @@ export class Broker {
 
   // ---- topic admin ----
 
-  createTopic(name: string, opts: { partitions?: number } = {}): Topic {
+  createTopic(name: string, opts: TopicConfig = {}): Topic {
     if (this.topics.has(name)) return this.topics.get(name)!
-    const topic = new Topic(name, opts.partitions ?? 1)
+    const topic = new Topic(name, opts)
     this.topics.set(name, topic)
-    this.events.emitEvent({ kind: 'topic.created', topic: name, partitions: topic.partitionCount })
+    this.events.emitEvent({
+      kind: 'topic.created',
+      topic: name,
+      partitions: topic.partitionCount,
+      compact: topic.config.compact,
+    })
+    if (topic.config.compact && topic.config.compactionIntervalMs > 0) {
+      this.startAutoCompaction(topic)
+    }
     return topic
+  }
+
+  // ---- compaction ----
+
+  compact(topicName: string): CompactionResult {
+    const topic = this.topic(topicName)
+    const result = topic.compact()
+    this.events.emitEvent({
+      kind: 'topic.compacted',
+      topic: topicName,
+      removed: result.removed,
+      tombstonesPruned: result.tombstonesPruned,
+      perPartition: result.perPartition.map((p) => ({
+        partition: p.partition,
+        removed: p.removed,
+        tombstonesPruned: p.tombstonesPruned,
+      })),
+    })
+    return {
+      topic: topicName,
+      removed: result.removed,
+      tombstonesPruned: result.tombstonesPruned,
+      perPartition: result.perPartition.map((p) => ({
+        partition: p.partition,
+        removed: p.removed,
+        tombstonesPruned: p.tombstonesPruned,
+      })),
+    }
+  }
+
+  private startAutoCompaction(topic: Topic): void {
+    const interval = topic.config.compactionIntervalMs
+    const timer = setInterval(() => {
+      if (this.closed) return
+      try {
+        this.compact(topic.name)
+      } catch {
+        // topic might have been deleted; ignore
+      }
+    }, interval)
+    // don't keep the Node event loop alive just for compaction
+    if (typeof timer.unref === 'function') timer.unref()
+    this.compactionTimers.set(topic.name, timer)
+  }
+
+  // ---- lifecycle ----
+
+  close(): void {
+    this.closed = true
+    for (const t of this.compactionTimers.values()) clearInterval(t)
+    this.compactionTimers.clear()
   }
 
   hasTopic(name: string): boolean {

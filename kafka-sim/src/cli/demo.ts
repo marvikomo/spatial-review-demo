@@ -81,7 +81,42 @@ export async function runDemo(): Promise<void> {
   console.log(c.dim(`   ${failures}/10 produce attempts failed under chaos`))
   broker.setChaos({ produceFailureRate: 0 })
 
-  step('12. Final state')
+  step('12. Compacted topic: "user-state" with 2 partitions, --compact')
+  broker.createTopic('user-state', { partitions: 2, compact: true })
+  const stateProducer = new Producer(broker)
+  // u1 updated 4 times, u2 updated 3 times, u3 updated once. Same key always
+  // lands on the same partition.
+  for (const v of ['v1', 'v2', 'v3', 'v4']) await stateProducer.send({ topic: 'user-state', key: 'u1', value: `u1=${v}` })
+  for (const v of ['v1', 'v2', 'v3']) await stateProducer.send({ topic: 'user-state', key: 'u2', value: `u2=${v}` })
+  await stateProducer.send({ topic: 'user-state', key: 'u3', value: 'u3=v1' })
+
+  step('13. Snapshot before compaction (every write is in the log)')
+  printPartitionDump(broker, 'user-state')
+
+  step('14. Compact: keep only the latest message per key, preserving offsets')
+  broker.compact('user-state')
+  printPartitionDump(broker, 'user-state')
+
+  step('15. Replay-from-earliest in a fresh group sees only the latest per key')
+  const c5 = new Consumer(broker, { groupId: 'state-reader', memberId: 'c5', autoOffsetReset: 'earliest' })
+  c5.subscribe(['user-state'])
+  c5.join()
+  const stateView = await c5.poll()
+  for (const m of stateView) {
+    console.log(c.dim(`   ${m.topic}/${m.partition}@${m.offset}  ${m.key}=${m.value}`))
+  }
+
+  step('16. Tombstone u2 → next compaction removes u2 from the log')
+  await stateProducer.send({ topic: 'user-state', key: 'u2', value: null })
+  broker.compact('user-state')
+  printPartitionDump(broker, 'user-state')
+  console.log(
+    c.dim(
+      "   u2's tombstone remains so consumers can observe the deletion; it'd be pruned after deleteRetentionMs.",
+    ),
+  )
+
+  step('17. Final state')
   for (const t of broker.listTopics()) {
     console.log(c.bold(`   topic ${t.name}`))
     for (let p = 0; p < t.partitionCount; p++) {
@@ -102,8 +137,24 @@ export async function runDemo(): Promise<void> {
   }
 
   console.log(c.bold('\n=== demo complete ===\n'))
+  broker.close()
 }
 
 function step(label: string): void {
   console.log(c.bold(`\n>> ${label}`))
+}
+
+function printPartitionDump(broker: Broker, topicName: string): void {
+  const topic = broker.topic(topicName)
+  for (let p = 0; p < topic.partitionCount; p++) {
+    const partition = topic.partition(p)
+    const hw = partition.highWatermark
+    const earliest = partition.earliestOffset
+    const messages = partition.read(earliest, hw - earliest)
+    const sketch =
+      messages
+        .map((m) => `@${m.offset} ${m.key}=${m.value === null ? c.yellow('∅') : m.value}`)
+        .join('  ') || c.dim('(empty)')
+    console.log(c.dim(`   ${topicName}/P${p}  hw=${hw}  ${sketch}`))
+  }
 }

@@ -95,7 +95,8 @@ export class Consumer {
       const messages = this.broker.fetch(tp, pos, remaining)
       if (messages.length === 0) continue
       for (const m of messages) out.push({ ...m, topic: tp.topic, partition: tp.partition })
-      this.positions.set(tpKey(tp), pos + messages.length)
+      // Advance to (last offset + 1), not pos + count — handles compacted gaps.
+      this.positions.set(tpKey(tp), messages[messages.length - 1].offset + 1)
       remaining -= messages.length
     }
     if (out.length > 0) {
