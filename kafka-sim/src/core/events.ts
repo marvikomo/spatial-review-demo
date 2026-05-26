@@ -2,9 +2,16 @@ import { EventEmitter } from 'events'
 import type { Message, TopicPartition } from './types'
 
 export type BrokerEvent =
-  | { kind: 'topic.created'; topic: string; partitions: number }
+  | { kind: 'topic.created'; topic: string; partitions: number; compact: boolean }
   | { kind: 'message.appended'; topic: string; partition: number; message: Message }
   | { kind: 'produce.failed'; topic: string; reason: string }
+  | {
+      kind: 'topic.compacted'
+      topic: string
+      removed: number
+      tombstonesPruned: number
+      perPartition: { partition: number; removed: number; tombstonesPruned: number }[]
+    }
   | { kind: 'group.member.joined'; groupId: string; memberId: string }
   | { kind: 'group.member.left'; groupId: string; memberId: string; reason: string }
   | { kind: 'group.rebalance.start'; groupId: string; generation: number }

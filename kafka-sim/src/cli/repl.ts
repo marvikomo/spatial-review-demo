@@ -90,9 +90,17 @@ export async function runRepl(): Promise<void> {
     const sub = args.shift()
     if (sub === 'create') {
       const name = args.shift()
-      if (!name) throw new Error('usage: topic create <name> [-p N]')
+      if (!name) throw new Error('usage: topic create <name> [-p N] [--compact] [--min-head N] [--delete-retention-ms N]')
       const partitions = readFlagNumber(args, '-p') ?? 1
-      broker.createTopic(name, { partitions })
+      const compact = consumeFlag(args, '--compact')
+      const minHead = readFlagNumber(args, '--min-head') ?? 0
+      const deleteRetentionMs = readFlagNumber(args, '--delete-retention-ms')
+      broker.createTopic(name, {
+        partitions,
+        compact,
+        minCleanableHeadMessages: minHead,
+        deleteRetentionMs,
+      })
       return false
     }
     if (sub === 'list') {
@@ -101,17 +109,25 @@ export async function runRepl(): Promise<void> {
       }
       return false
     }
-    throw new Error('usage: topic create|list')
+    if (sub === 'compact') {
+      const name = args.shift()
+      if (!name) throw new Error('usage: topic compact <name>')
+      const r = broker.compact(name)
+      console.log(c.dim(`  compacted ${name}: removed=${r.removed} tombstonesPruned=${r.tombstonesPruned}`))
+      return false
+    }
+    throw new Error('usage: topic create|list|compact')
   }
 
   async function handleProduce(args: string[]): Promise<boolean> {
     const topic = args.shift()
-    if (!topic) throw new Error('usage: produce <topic> [-k key] -v <value>')
+    if (!topic) throw new Error('usage: produce <topic> [-k key] -v <value> | --tombstone')
     const key = readFlagString(args, '-k') ?? null
+    const tombstone = consumeFlag(args, '--tombstone')
     const value = readFlagString(args, '-v')
-    if (value === undefined) throw new Error('produce: missing -v <value>')
-    const meta = await producer.send({ topic, key, value })
-    console.log(c.dim(`  -> ${meta.topic}/${meta.partition}@${meta.offset}`))
+    if (!tombstone && value === undefined) throw new Error('produce: missing -v <value> (or --tombstone)')
+    const meta = await producer.send({ topic, key, value: tombstone ? null : value! })
+    console.log(c.dim(`  -> ${meta.topic}/${meta.partition}@${meta.offset}${tombstone ? ' (tombstone)' : ''}`))
     return false
   }
 
@@ -166,9 +182,10 @@ export async function runRepl(): Promise<void> {
           const msgs = await m.consumer.poll()
           if (msgs.length > 0 && showEvents) {
             for (const msg of msgs.slice(0, 3)) {
+              const v = msg.value === null ? '<tombstone>' : msg.value
               console.log(
                 c.gray(
-                  `  ${id} <- ${msg.topic}/${msg.partition}@${msg.offset} key=${msg.key ?? '∅'} value=${msg.value}`,
+                  `  ${id} <- ${msg.topic}/${msg.partition}@${msg.offset} key=${msg.key ?? '∅'} value=${v}`,
                 ),
               )
             }
@@ -306,9 +323,12 @@ function printBanner(): void {
 function printHelp(): void {
   console.log(`
 ${c.bold('Commands:')}
-  ${c.cyan('topic create')} <name> [-p N]              Create a topic with N partitions (default 1)
+  ${c.cyan('topic create')} <name> [-p N] [--compact] [--min-head N] [--delete-retention-ms N]
+                                            Create topic; --compact enables log compaction
   ${c.cyan('topic list')}                              List topics
+  ${c.cyan('topic compact')} <name>                    Run log compaction now (compacted topics only)
   ${c.cyan('produce')} <topic> [-k key] -v <value>     Send one record
+  ${c.cyan('produce')} <topic> -k <key> --tombstone    Send a tombstone (null value) for a key
   ${c.cyan('burst')} <topic> <count> [--keys a,b,c]    Send N records cycling through keys
   ${c.cyan('consumer add')} <id> --group <g> --topic <t> [--from earliest|latest] [--interval ms] [--auto-commit]
   ${c.cyan('consumer list')}                           Show running consumers and their lag
@@ -368,4 +388,11 @@ function readFlagString(args: string[], flag: string): string | undefined {
 function readFlagNumber(args: string[], flag: string): number | undefined {
   const v = readFlagString(args, flag)
   return v === undefined ? undefined : Number(v)
+}
+
+function consumeFlag(args: string[], flag: string): boolean {
+  const idx = args.indexOf(flag)
+  if (idx < 0) return false
+  args.splice(idx, 1)
+  return true
 }
